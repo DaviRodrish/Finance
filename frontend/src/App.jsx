@@ -22,11 +22,13 @@ import EditExpenseModal from "./components/EditExpenseModal";
 import EntityModal from "./components/EntityModal";
 import { requestPersistentStorage } from "./services/localDb";
 import { startSync, onRemoteData } from "./services/sync";
+import { useSync } from "./hooks/useSync";
 
 const LOCAL_USER_EMAIL =
   import.meta.env.VITE_LOCAL_USER_EMAIL || "davi.rodrish@gmail.com";
 
 export default function App() {
+  const sync = useSync();
   const [activeTab, setActiveTab] = useState("expenses");
   const [currentMonth, setCurrentMonth] = useState(() => getCurrentYearMonth());
   const [dashboard, setDashboard] = useState(null);
@@ -190,7 +192,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
       <Sidebar
-        userEmail={LOCAL_USER_EMAIL}
+        userEmail={sync.user?.email ?? LOCAL_USER_EMAIL}
         currentMonth={currentMonth}
         onPrevMonth={() => setCurrentMonth((m) => shiftMonth(m, -1))}
         onNextMonth={() => setCurrentMonth((m) => shiftMonth(m, 1))}
@@ -203,7 +205,6 @@ export default function App() {
           )
         }
         onOpenEntityModal={() => setShowEntityModal(true)}
-        onSignOut={() => {}}
         onDataChanged={() => loadData(currentMonth)}
       />
 

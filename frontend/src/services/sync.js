@@ -44,6 +44,8 @@ const COLUMNS = {
     "received_at", "updated_at", "deleted_at",
   ],
 };
+
+// Nome da tabela no Supabase (o prefixo evita conflito com tabelas antigas do projeto).
 const remote = (name) => `luzzy_${name}`;
 
 // ---------- estado observável (usado pela interface) ----------
@@ -87,10 +89,10 @@ function toRemote(name, row, userId) {
   return out;
 }
 
-function fromRemote(name, remote) {
+function fromRemote(name, remoteRow) {
   const out = {};
-  for (const col of COLUMNS[name]) out[col] = remote[col] ?? null;
-  out._pushed = remote.updated_at;
+  for (const col of COLUMNS[name]) out[col] = remoteRow[col] ?? null;
+  out._pushed = remoteRow.updated_at;
   return out;
 }
 
@@ -102,16 +104,16 @@ async function mergeRemote(name, remoteRows) {
     const table = db.table(name);
     const locals = await table.bulkGet(remoteRows.map((r) => r.id));
     const writes = [];
-    remoteRows.forEach((remote, i) => {
+    remoteRows.forEach((remoteRow, i) => {
       const local = locals[i];
       const localAt = local?.updated_at ?? 0;
-      if (!local || remote.updated_at > localAt) {
-        writes.push(fromRemote(name, remote));
+      if (!local || remoteRow.updated_at > localAt) {
+        writes.push(fromRemote(name, remoteRow));
         changed += 1;
-      } else if (remote.updated_at === localAt && local._pushed !== localAt) {
+      } else if (remoteRow.updated_at === localAt && local._pushed !== localAt) {
         writes.push({ ...local, _pushed: localAt }); // já está igual no servidor
       }
-      // remote mais antigo que o local: mantém o local (será enviado depois)
+      // remoto mais antigo que o local: mantém o local (será enviado depois)
     });
     if (writes.length) await table.bulkPut(writes);
   });
@@ -129,7 +131,7 @@ async function pull() {
 
   for (const name of TABLES) {
     for (let from = 0; ; from += PULL_PAGE) {
-         let query = supabase.from(remote(name)).select("*");
+      let query = supabase.from(remote(name)).select("*");
       if (since) query = query.gt("synced_at", since);
       query = query
         .order("synced_at", { ascending: true })
@@ -190,22 +192,51 @@ async function push(userId) {
   return pushed;
 }
 
-// Se entrar outra conta neste aparelho, recomeça os cursores e reenvia tudo.
+// Quantos registros deste aparelho ainda não foram enviados ao Supabase.
+export async function pendingCount() {
+  let total = 0;
+  for (const name of TABLES) {
+    const rows = await db.table(name).toArray();
+    total += rows.filter((r) => r._pushed !== r.updated_at).length;
+  }
+  return total;
+}
+
+// Apaga os dados DESTE APARELHO (a cópia na nuvem não é afetada).
+async function clearLocalData() {
+  await db.transaction("rw", [...TABLES, "meta"], async () => {
+    for (const name of TABLES) await db.table(name).clear();
+    await db.table("meta").clear();
+  });
+}
+
+// Cada conta tem os próprios dados. Se entrar uma conta diferente da que
+// sincronizou aqui por último, os dados locais pertencem à conta anterior:
+//  - se estiverem todos enviados, são apagados (continuam na nuvem da conta anterior);
+//  - se houver alterações não enviadas, a sincronização PARA, para não perder nem misturar nada.
+// Retorna true se os dados locais foram apagados.
 async function ensureUser(userId) {
   const previous = await getMeta("sync_user");
+  let wiped = false;
   if (previous && previous !== userId) {
-    await setMeta("pull_cursor", null);
-    for (const name of TABLES) {
-      const rows = await db.table(name).toArray();
-      await db.table(name).bulkPut(rows.map(({ _pushed, ...r }) => r));
-    }
+    if ((await pendingCount()) > 0) throw new Error("ACCOUNT_CONFLICT");
+    await clearLocalData();
+    wiped = true;
   }
   if (previous !== userId) await setMeta("sync_user", userId);
+  return wiped;
 }
 
 // ---------- orquestração ----------
 function friendlyError(err) {
   const msg = String(err?.message || err || "");
+  if (/ACCOUNT_CONFLICT/.test(msg)) {
+    return {
+      status: "error",
+      error:
+        "Este aparelho tem dados não enviados de outra conta. Entre com a conta anterior para enviá-los ou use Sair > apagar dados (faça um Exportar antes).",
+    };
+  }
   if (/failed to fetch|network|load failed/i.test(msg)) {
     return { status: "offline", error: null };
   }
@@ -245,14 +276,14 @@ export async function syncNow() {
       }
 
       setState({ user: session.user, status: "syncing", error: null });
-      await ensureUser(session.user.id);
+      const wiped = await ensureUser(session.user.id);
       const changed = await pull(); // primeiro puxa, depois envia
       await push(session.user.id);
 
       const ts = nowMs();
       await setMeta("last_sync_at", ts);
       setState({ status: "idle", lastSyncAt: ts, error: null });
-      if (changed > 0) dataListeners.forEach((cb) => cb());
+      if (changed > 0 || wiped) dataListeners.forEach((cb) => cb());
     } catch (err) {
       setState(friendlyError(err));
     } finally {
@@ -341,17 +372,34 @@ function authMessage(error) {
   return msg || "Não foi possível autenticar.";
 }
 
+// Atualiza o painel na hora, sem depender do listener de sessão.
+async function refreshSession() {
+  const { data } = await supabase.auth.getSession();
+  applySession(data?.session);
+}
+
 export async function signIn(email, password) {
   const { error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) throw new Error(authMessage(error));
+  await refreshSession();
 }
 
 export async function signUp(email, password) {
   const { data, error } = await supabase.auth.signUp({ email, password });
   if (error) throw new Error(authMessage(error));
+  if (data.session) applySession(data.session);
   return { needsConfirmation: !data.session };
 }
 
-export async function signOut() {
+// clearLocal = true apaga os dados deste aparelho (use ao trocar de conta/pessoa).
+export async function signOut({ clearLocal = false } = {}) {
+  if (!supabase) return;
+  if (running) await running; // não apagar no meio de uma sincronização
   await supabase.auth.signOut();
+  if (clearLocal) {
+    await clearLocalData();
+    setState({ lastSyncAt: null });
+    dataListeners.forEach((cb) => cb());
+  }
+  applySession(null);
 }

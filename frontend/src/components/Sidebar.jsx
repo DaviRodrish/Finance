@@ -3,7 +3,6 @@ import {
   HandCoins,
   UserPlus,
   Plus,
-  LogOut,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -22,13 +21,12 @@ export default function Sidebar({
   pendingReceivablesCount,
   onOpenLaunch,
   onOpenEntityModal,
-  onSignOut,
   onDataChanged,
 }) {
   return (
     <aside className="w-full md:w-64 md:shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col justify-between">
       <div className="p-4 space-y-5">
-        {/* Marca + Utilizador */}
+        {/* Marca + conta logada */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-lg font-bold tracking-tight text-slate-900 truncate">
@@ -36,14 +34,6 @@ export default function Sidebar({
             </h1>
             <p className="text-xs text-slate-500 truncate">{userEmail}</p>
           </div>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-500 transition cursor-pointer shrink-0"
-            title="Sair"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Seletor de Mês */}
@@ -139,7 +129,7 @@ export default function Sidebar({
         </nav>
       </div>
 
-      {/* Backup manual dos dados deste aparelho */}
+      {/* Sincronização e backup dos dados deste aparelho */}
       <div className="p-4 border-t border-slate-100 space-y-4">
         <SyncPanel />
         <DataBackup onChanged={onDataChanged} />

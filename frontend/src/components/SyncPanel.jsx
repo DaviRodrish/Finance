@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { useSync } from "../hooks/useSync";
-import { signIn, signUp, signOut, syncNow } from "../services/sync";
+import {
+  signIn,
+  signUp,
+  signOut,
+  syncNow,
+  pendingCount,
+} from "../services/sync";
 
 function timeAgo(ms, now) {
   if (!ms) return "ainda não sincronizou";
@@ -136,9 +142,102 @@ function AuthModal({ onClose }) {
   );
 }
 
+function SignOutModal({ onClose }) {
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  // Ao abrir, tenta enviar o que estiver pendente e conta o que sobrou.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await syncNow();
+      const n = await pendingCount();
+      if (!cancelled) {
+        setPending(n);
+        setReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const leave = async (clearLocal) => {
+    setBusy(true);
+    try {
+      await signOut({ clearLocal });
+    } finally {
+      setBusy(false);
+      onClose();
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-30 bg-black/40 flex items-end sm:items-center justify-center p-4">
+      <div className="bg-white w-full max-w-sm rounded-2xl p-5 space-y-4 shadow-xl">
+        <div className="flex items-center justify-between">
+          <h3 className="font-bold text-base">Sair da conta</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+
+        {!ready ? (
+          <p className="text-xs text-slate-500">Verificando o que falta enviar...</p>
+        ) : (
+          <>
+            {pending > 0 ? (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs">
+                {pending} alteração(ões) ainda não foram enviadas (talvez sem
+                internet). Se apagar os dados deste aparelho agora, elas se
+                perdem. Use “Exportar” antes, se quiser guardá-las.
+              </div>
+            ) : (
+              <div className="bg-emerald-50 text-emerald-700 px-3 py-2 rounded-xl text-xs">
+                Tudo está salvo na nuvem, na sua conta.
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => leave(true)}
+                className="w-full bg-slate-900 text-white py-2.5 rounded-xl text-sm font-semibold hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
+              >
+                Sair e apagar os dados deste aparelho
+              </button>
+              <p className="text-[11px] text-slate-500 px-1">
+                Escolha esta opção para entrar com <strong>outra conta</strong>{" "}
+                ou se outra pessoa vai usar este aparelho. Os dados continuam
+                salvos na nuvem da conta que saiu.
+              </p>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => leave(false)}
+                className="w-full py-2.5 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 transition cursor-pointer disabled:opacity-50"
+              >
+                Só sair (manter os dados aqui)
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function SyncPanel() {
   const sync = useSync();
   const [showAuth, setShowAuth] = useState(false);
+  const [showSignOut, setShowSignOut] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -205,12 +304,13 @@ export default function SyncPanel() {
         </button>
         <button
           type="button"
-          onClick={() => signOut()}
+          onClick={() => setShowSignOut(true)}
           className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 transition cursor-pointer"
         >
           Sair
         </button>
       </div>
+      {showSignOut && <SignOutModal onClose={() => setShowSignOut(false)} />}
     </div>
   );
 }
